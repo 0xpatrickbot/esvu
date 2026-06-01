@@ -89,31 +89,36 @@ class EngineInstaller {
           DL_FILE_PREFIX + hash(url) + path.extname(rURL.pathname),
         );
         const sink = fs.createWriteStream(l);
-        const progress = logger.progress(+r.headers.get('content-length'));
+        const expectedLength = +r.headers.get('content-length');
+        const progress = logger.progress(expectedLength);
+        const counter = new (class extends stream.Transform {
+          constructor(...args) {
+            super(...args);
+            this.count = 0;
+          }
+          _transform(chunk, encoding, cb) {
+            this.count += chunk.length;
+            progress.update(this.count);
+            this.push(chunk);
+            cb(null);
+          }
+          _flush(cb) {
+            cb(null);
+          }
+        })();
         await new Promise((resolve, reject) => {
           r.body
-            .pipe(
-              new (class extends stream.Transform {
-                constructor(...args) {
-                  super(...args);
-                  this.count = 0;
-                }
-                _transform(chunk, encoding, cb) {
-                  this.count += chunk.length;
-                  progress.update(this.count);
-                  this.push(chunk);
-                  cb(null);
-                }
-                _flush(cb) {
-                  cb(null);
-                }
-              })(),
-            )
+            .pipe(counter)
             .pipe(sink)
             .once('error', reject)
             .once('finish', resolve);
         });
         progress.stop();
+        if (expectedLength > 0 && counter.count !== expectedLength) {
+          throw new Error(
+            `Download truncated: expected ${expectedLength} bytes but received ${counter.count} from ${url}`,
+          );
+        }
         return l;
       });
     installer.extractedPath = `${installer.downloadPath}-extracted`;
